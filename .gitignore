@@ -1,0 +1,8 @@
+here.env
+*.db
+*.sqlite
+__pycache__/
+*.pyc
+token.txt
+gemini.txt
+owner.txt
