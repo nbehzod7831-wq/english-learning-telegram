@@ -1,7 +1,8 @@
+import os
 import base64, requests, telebot
 
-bot = telebot.TeleBot(open("token.txt").read().strip())
-KEY = open("gemini.txt").read().strip()
+bot = telebot.TeleBot(os.environ["TELEGRAM_BOT_TOKEN"])
+KEY = os.environ["GEMINI_API_KEY"]
 URL = "https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-lite-latest:generateContent"
 PROMPT = "Barcha tushuntirishlarni o'zbek tilida ber. Faqat oddiy matn yoz."
 LANG_NAMES = {"uz": "o'zbek", "ru": "rus", "en": "ingliz"}
@@ -80,27 +81,84 @@ def language_keyboard():
     )
     return kb
 
+
+def read_json_safe(path, default):
+    if not os.path.exists(path):
+        return default
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+        return data
+    except Exception as e:
+        print("JSON O'QISH XATOSI:", path, e)
+        corrupt = path + ".corrupt"
+        if not os.path.exists(corrupt):
+            try:
+                shutil.copy2(path, corrupt)
+                print("Buzilgan fayl nusxalandi:", corrupt)
+            except Exception as copy_error:
+                print("ZAXIRA XATOSI:", copy_error)
+        return default
+
+
+def write_json_safe(path, data):
+    temp = path + ".tmp"
+    with open(temp, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+    os.replace(temp, path)
+
+
+def get_owner_id():
+    return os.environ["OWNER_ID"].strip()
+
 LIMIT = 5
 
 def allowed(m):
     today = str(datetime.date.today())
-    data = json.load(open("limit.json")) if os.path.exists("limit.json") else {}
+    data = read_json_safe("limit.json", {})
+    if not isinstance(data, dict):
+        data = {}
+
     user = str(m.from_user.id)
-    day, count = data.get(user, [today, 0])
+    entry = data.get(user, [today, 0])
+
+    if (
+        not isinstance(entry, list)
+        or len(entry) != 2
+        or not isinstance(entry[0], str)
+        or type(entry[1]) is not int
+        or entry[1] < 0
+    ):
+        entry = [today, 0]
+
+    day, count = entry
     if day != today:
         count = 0
-    if user != open("owner.txt").read().strip() and count >= (79 if is_premium(m.from_user.id) else LIMIT):
-        send(m, "Bugungi limit tugadi. Ertaga keling. Premium: /premium")
-        return False
+
+    owner = get_owner_id()
+    if user != owner:
+        limit = 79 if is_premium(m.from_user.id) else LIMIT
+        if count >= limit:
+            send(m, "Bugungi limit tugadi. Ertaga keling. Premium: /premium")
+            return False
+
     data[user] = [today, count + 1]
-    with open("limit.json", "w") as f:
-        json.dump(data, f)
+
+    try:
+        write_json_safe("limit.json", data)
+    except Exception as e:
+        print("LIMIT SAQLASH XATOSI:", e)
+        send(m, "Tizimda vaqtinchalik xatolik. Birozdan keyin urinib ko'ring.")
+        return False
+
     return True
+
 import time
 from telebot.types import LabeledPrice, ReplyKeyboardMarkup, KeyboardButton
 
 def load():
-    return json.load(open("premium.json")) if os.path.exists("premium.json") else {}
+    data = read_json_safe("premium.json", {})
+    return data if isinstance(data, dict) else {}
 
 def is_premium(uid):
     return load().get(str(uid), {}).get("until", 0) > time.time()
@@ -113,20 +171,83 @@ def premium(m):
 
 @bot.pre_checkout_query_handler(func=lambda q: True)
 def checkout(q):
+    valid = (
+        q.invoice_payload == "premium30"
+        and q.currency == "XTR"
+        and q.total_amount == 50
+    )
+
+    if not valid:
+        bot.answer_pre_checkout_query(
+            q.id,
+            ok=False,
+            error_message="To'lov ma'lumotlari noto'g'ri."
+        )
+        return
+
     bot.answer_pre_checkout_query(q.id, ok=True)
+
 
 @bot.message_handler(content_types=['successful_payment'])
 def paid(m):
+    payment = m.successful_payment
+
+    if (
+        payment.invoice_payload != "premium30"
+        or payment.currency != "XTR"
+        or payment.total_amount != 50
+    ):
+        send(m, "To'lov ma'lumotlari tasdiqlanmadi. @Behzod78 bilan bog'laning.")
+        return
+
+    charge = payment.telegram_payment_charge_id
+
+    if not charge:
+        send(m, "To'lov ID raqami topilmadi. @Behzod78 bilan bog'laning.")
+        return
+
     data = load()
+    if not isinstance(data, dict):
+        data = {}
+
+    processed = data.get("_processed_charges", [])
+    if not isinstance(processed, list):
+        processed = []
+
+    if charge in processed:
+        send(m, "Bu to'lov avval qayta ishlangan. Premium holatingizni tekshiring.")
+        return
+
     user = str(m.from_user.id)
-    start_time = max(time.time(), data.get(user, {}).get("until", 0))
-    data[user] = {"until": start_time + 30*86400,
-                  "charge": m.successful_payment.telegram_payment_charge_id}
-    with open("premium.json", "w") as f:
-        json.dump(data, f)
-    send(m, "Premium yoqildi!")
-    if os.path.exists("owner.txt"):
-        bot.send_message(open("owner.txt").read().strip(), "💰 Yangi Premium: 50 Stars")
+    old = data.get(user, {})
+    if not isinstance(old, dict):
+        old = {}
+
+    start_time = max(time.time(), old.get("until", 0))
+    data[user] = {
+        "until": start_time + 30 * 86400,
+        "charge": charge
+    }
+
+    processed.append(charge)
+    data["_processed_charges"] = processed[-10000:]
+
+    try:
+        write_json_safe("premium.json", data)
+    except Exception as e:
+        print("PREMIUM SAQLASH XATOSI:", e)
+        send(m, "To'lovni saqlashda xatolik. @Behzod78 bilan bog'laning.")
+        return
+
+    send(m, "🎉 Premium muvaffaqiyatli yoqildi! 30 kun davomida foydalanishingiz mumkin.")
+
+    try:
+        owner = get_owner_id()
+        if owner:
+            bot.send_message(owner, "💰 Yangi Premium: 50 Stars")
+    except Exception as e:
+        print("ADMIN XABAR XATOSI:", e)
+
 
 @bot.message_handler(commands=['paysupport', 'terms'])
 def support(m):
@@ -791,7 +912,7 @@ def myid(m):
 
 @bot.message_handler(commands=['royxat'])
 def royxat(m):
-    if str(m.chat.id) != open("owner.txt").read().strip():
+    if str(m.chat.id) != get_owner_id():
         return
     rows = [uid + " - " + time.strftime("%d.%m.%Y", time.localtime(v["until"])) + " gacha"
             for uid, v in load().items() if v["until"] > time.time()]
