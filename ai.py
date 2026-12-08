@@ -1,4 +1,5 @@
 import os
+import shutil
 import base64, requests, telebot
 
 bot = telebot.TeleBot(os.environ["TELEGRAM_BOT_TOKEN"])
@@ -44,7 +45,22 @@ def send(m, text):
         bot.reply_to(m, text[i:i+4000])
 import json, os, datetime
 
-LANG_FILE = "language.json"
+# FadeHost doimiy ma'lumotlar papkasi
+DATA_DIR = os.environ.get("BOT_DATA_DIR")
+if not DATA_DIR:
+    DATA_DIR = "/data" if os.path.isdir("/data/app") else os.path.join(os.getcwd(), "data")
+os.makedirs(DATA_DIR, exist_ok=True)
+
+def data_path(name):
+    destination = os.path.join(DATA_DIR, name)
+    source = os.path.join(os.getcwd(), name)
+    if os.path.abspath(source) != os.path.abspath(destination):
+        if os.path.isfile(source) and not os.path.exists(destination):
+            shutil.copy2(source, destination)
+    return destination
+
+
+LANG_FILE = data_path("language.json")
 LANG_BUTTONS = {
     "🇺🇿 O‘zbek": "uz",
     "🇷🇺 Русский": "ru",
@@ -115,7 +131,7 @@ LIMIT = 5
 
 def allowed(m):
     today = str(datetime.date.today())
-    data = read_json_safe("limit.json", {})
+    data = read_json_safe(data_path("limit.json"), {})
     if not isinstance(data, dict):
         data = {}
 
@@ -145,7 +161,7 @@ def allowed(m):
     data[user] = [today, count + 1]
 
     try:
-        write_json_safe("limit.json", data)
+        write_json_safe(data_path("limit.json"), data)
     except Exception as e:
         print("LIMIT SAQLASH XATOSI:", e)
         send(m, "Tizimda vaqtinchalik xatolik. Birozdan keyin urinib ko'ring.")
@@ -157,7 +173,7 @@ import time
 from telebot.types import LabeledPrice, ReplyKeyboardMarkup, KeyboardButton
 
 def load():
-    data = read_json_safe("premium.json", {})
+    data = read_json_safe(data_path("premium.json"), {})
     return data if isinstance(data, dict) else {}
 
 def is_premium(uid):
@@ -233,7 +249,7 @@ def paid(m):
     data["_processed_charges"] = processed[-10000:]
 
     try:
-        write_json_safe("premium.json", data)
+        write_json_safe(data_path("premium.json"), data)
     except Exception as e:
         print("PREMIUM SAQLASH XATOSI:", e)
         send(m, "To'lovni saqlashda xatolik. @Behzod78 bilan bog'laning.")
@@ -272,8 +288,8 @@ from telebot.types import InlineKeyboardMarkup, InlineKeyboardButton
 
 QUIZ_SESSIONS = {}
 QUIZ_SETUP = {}
-QUIZ_HISTORY_FILE = "quiz_history.json"
-QUIZ_RESULTS_FILE = "quiz_results.json"
+QUIZ_HISTORY_FILE = data_path("quiz_history.json")
+QUIZ_RESULTS_FILE = data_path("quiz_results.json")
 
 QUIZ_LEVELS = ["A1", "A2", "B1", "B2", "C1", "C2"]
 
@@ -948,6 +964,9 @@ def text(m):
         return
     typing(m.chat.id)
     send(m, ask([{"text": m.text}], "http" in m.text, get_lang(m.from_user.id)))
+
+from admin_panel import start_admin_panel
+start_admin_panel()
 
 print("Bot ishga tushdi...")
 bot.infinity_polling()
