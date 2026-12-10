@@ -1,4 +1,5 @@
 import os
+from pathlib import Path
 import shutil
 import base64, requests, telebot
 
@@ -187,18 +188,64 @@ def load():
 def is_premium(uid):
     return load().get(str(uid), {}).get("until", 0) > time.time()
 
+
+PREMIUM_PLANS = {
+    "1": {"title": "1 oy", "days": 30, "stars": 50},
+    "3": {"title": "3 oy", "days": 90, "stars": 150},
+    "6": {"title": "6 oy", "days": 180, "stars": 300},
+    "12": {"title": "12 oy", "days": 365, "stars": 600},
+}
+
+def get_premium_plan(payload):
+    if payload == "premium30":
+        return PREMIUM_PLANS["1"]
+    if payload.startswith("premium_"):
+        return PREMIUM_PLANS.get(payload.split("_", 1)[1])
+    return None
+
 @bot.message_handler(commands=['premium'])
 def premium(m):
-    bot.send_invoice(m.chat.id, title="Premium", description="30 kun, kuniga 79 savol",
-        invoice_payload="premium30", provider_token="", currency="XTR",
-        prices=[LabeledPrice("Premium", 50)])
+    markup = InlineKeyboardMarkup(row_width=2)
+    for months, plan in PREMIUM_PLANS.items():
+        markup.add(InlineKeyboardButton(
+            f"{plan['title']} — {plan['stars']} ⭐",
+            callback_data=f"buy_premium_{months}"
+        ))
+    bot.send_message(
+        m.chat.id,
+        "⭐ Premium tarifini tanlang:\n\n"
+        "Barcha tariflarda kuniga 79 ta savol.\n"
+        "AI xato qilishi mumkin.",
+        reply_markup=markup
+    )
+
+@bot.callback_query_handler(func=lambda call: call.data.startswith("buy_premium_"))
+def buy_premium_callback(call):
+    months = call.data.rsplit("_", 1)[-1]
+    plan = PREMIUM_PLANS.get(months)
+
+    if not plan:
+        bot.answer_callback_query(call.id, "Tarif topilmadi.")
+        return
+
+    bot.answer_callback_query(call.id)
+    bot.send_invoice(
+        call.message.chat.id,
+        title=f"Premium — {plan['title']}",
+        description=f"{plan['days']} kun, kuniga 79 savol",
+        invoice_payload=f"premium_{months}",
+        provider_token="",
+        currency="XTR",
+        prices=[LabeledPrice(f"Premium {plan['title']}", plan["stars"])]
+    )
 
 @bot.pre_checkout_query_handler(func=lambda q: True)
 def checkout(q):
+    plan = get_premium_plan(q.invoice_payload)
     valid = (
-        q.invoice_payload == "premium30"
+        plan is not None
         and q.currency == "XTR"
-        and q.total_amount == 50
+        and q.total_amount == plan["stars"]
     )
 
     if not valid:
@@ -215,17 +262,17 @@ def checkout(q):
 @bot.message_handler(content_types=['successful_payment'])
 def paid(m):
     payment = m.successful_payment
+    plan = get_premium_plan(payment.invoice_payload)
 
     if (
-        payment.invoice_payload != "premium30"
+        plan is None
         or payment.currency != "XTR"
-        or payment.total_amount != 50
+        or payment.total_amount != plan["stars"]
     ):
         send(m, "To'lov ma'lumotlari tasdiqlanmadi. @Behzod78 bilan bog'laning.")
         return
 
     charge = payment.telegram_payment_charge_id
-
     if not charge:
         send(m, "To'lov ID raqami topilmadi. @Behzod78 bilan bog'laning.")
         return
@@ -249,8 +296,9 @@ def paid(m):
 
     start_time = max(time.time(), old.get("until", 0))
     data[user] = {
-        "until": start_time + 30 * 86400,
-        "charge": charge
+        "until": start_time + plan["days"] * 86400,
+        "charge": charge,
+        "plan": plan["title"]
     }
 
     processed.append(charge)
@@ -263,7 +311,6 @@ def paid(m):
         send(m, "To'lovni saqlashda xatolik. @Behzod78 bilan bog'laning.")
         return
 
-    # To'lovlar tarixini alohida faylda saqlash
     try:
         payments = read_json_safe(data_path("payments.json"), [])
         if not isinstance(payments, list):
@@ -278,26 +325,36 @@ def paid(m):
                 "user_id": user,
                 "amount": payment.total_amount,
                 "currency": payment.currency,
-                "plan": "Premium 30 kun",
+                "plan": f"Premium {plan['title']}",
                 "charge_id": charge
             })
             write_json_safe(data_path("payments.json"), payments[-5000:])
     except Exception as e:
         print("TO'LOV TARIXINI SAQLASH XATOSI:", e)
 
-    send(m, "🎉 Premium muvaffaqiyatli yoqildi! 30 kun davomida foydalanishingiz mumkin.")
+    send(m, f"🎉 Premium yoqildi! {plan['title']} davomida kuniga 79 ta savol.")
 
     try:
         owner = get_owner_id()
         if owner:
-            bot.send_message(owner, "💰 Yangi Premium: 50 Stars")
+            bot.send_message(
+                owner,
+                f"💰 Yangi Premium: {plan['title']} — {plan['stars']} Stars"
+            )
     except Exception as e:
         print("ADMIN XABAR XATOSI:", e)
 
 
 @bot.message_handler(commands=['paysupport', 'terms'])
 def support(m):
-    send(m, "Premium: 30 kun, kuniga 79 savol. AI xato qilishi mumkin. To'lov muammosi: @Behzod78")
+    send(
+        m,
+        "Premium tariflari: 1 oy — 50 Stars, 3 oy — 150 Stars, "
+        "6 oy — 300 Stars, 12 oy — 600 Stars. "
+        "Barcha tariflarda kuniga 79 savol. "
+        "AI xato qilishi mumkin. To'lov muammosi: @Behzod78"
+    )
+
 @bot.message_handler(commands=['start'])
 def start(m):
     bot.send_message(
