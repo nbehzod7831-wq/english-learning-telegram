@@ -94,6 +94,8 @@ a{color:#7dd3fc}
 <div class="stat">👥 Foydalanuvchilar<br><h2>{{ total }}</h2></div>
 <div class="stat">⭐ Premium<br><h2>{{ premium_count }}</h2></div>
 <div class="stat">💬 Bugungi savollar<br><h2>{{ questions }}</h2></div>
+<div class="stat">💳 To'lovlar<br><h2>{{ payment_count }}</h2></div>
+<div class="stat">⭐ Jami tushum<br><h2>{{ total_stars }} Stars</h2></div>
 </section>
 
 <section class="panel">
@@ -106,6 +108,23 @@ a{color:#7dd3fc}
 <button name="action" value="revoke">Premiumni bekor qilish</button>
 </form>
 <p><small>Premium muddati kunlarda belgilanadi. Faqat to‘g‘ri Telegram ID kiriting.</small></p>
+</section>
+
+<section class="panel">
+<h3>💳 Oxirgi to'lovlar</h3>
+<table>
+<tr><th>Sana</th><th>Telegram ID</th><th>Tarif</th><th>Summa</th></tr>
+{% for p in recent_payments %}
+<tr>
+<td>{{ p.date_text }}</td>
+<td>{{ p.user_id }}</td>
+<td>{{ p.plan }}</td>
+<td>{{ p.amount }} {{ p.currency }}</td>
+</tr>
+{% else %}
+<tr><td colspan="4">Hozircha to'lovlar yo'q.</td></tr>
+{% endfor %}
+</table>
 </section>
 
 <section class="panel">
@@ -180,6 +199,10 @@ def dashboard():
     limits = read_json("limit.json", {})
     premium = read_json("premium.json", {})
     results = read_json("quiz_results.json", {})
+    payments = read_json("payments.json", [])
+
+    if not isinstance(payments, list):
+        payments = []
 
     if not isinstance(limits, dict):
         limits = {}
@@ -190,6 +213,31 @@ def dashboard():
 
     ids = set(limits) | set(premium) | set(results)
     ids.discard("_processed_charges")
+
+    valid_payments = [
+        item for item in payments
+        if isinstance(item, dict)
+    ]
+    payment_count = len(valid_payments)
+    total_stars = sum(
+        item.get("amount", 0)
+        for item in valid_payments
+        if item.get("currency") == "XTR"
+        and isinstance(item.get("amount"), (int, float))
+    )
+    recent_payments = sorted(
+        valid_payments,
+        key=lambda item: item.get("time", 0),
+        reverse=True
+    )[:20]
+
+    for item in recent_payments:
+        try:
+            item["date_text"] = datetime.datetime.fromtimestamp(
+                float(item.get("time", 0))
+            ).strftime("%d.%m.%Y %H:%M")
+        except (ValueError, TypeError, OSError):
+            item["date_text"] = "Noma'lum"
 
     now = time.time()
     today = str(datetime.date.today())
@@ -232,6 +280,9 @@ def dashboard():
         total=len(ids),
         premium_count=premium_count,
         questions=questions,
+        payment_count=payment_count,
+        total_stars=total_stars,
+        recent_payments=recent_payments,
         users=users,
         query=query,
         csrf=csrf_token()

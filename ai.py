@@ -125,7 +125,15 @@ def write_json_safe(path, data):
 
 
 def get_owner_id():
-    return os.environ["OWNER_ID"].strip()
+    value = os.environ.get("OWNER_ID", "").strip()
+    if value:
+        return value
+
+    owner_file = Path(__file__).with_name("owner.txt")
+    if owner_file.exists():
+        return owner_file.read_text().strip()
+
+    raise RuntimeError("OWNER_ID topilmadi: owner.txt fayli ham mavjud emas")
 
 LIMIT = 5
 
@@ -254,6 +262,28 @@ def paid(m):
         print("PREMIUM SAQLASH XATOSI:", e)
         send(m, "To'lovni saqlashda xatolik. @Behzod78 bilan bog'laning.")
         return
+
+    # To'lovlar tarixini alohida faylda saqlash
+    try:
+        payments = read_json_safe(data_path("payments.json"), [])
+        if not isinstance(payments, list):
+            payments = []
+
+        if not any(
+            isinstance(item, dict) and item.get("charge_id") == charge
+            for item in payments
+        ):
+            payments.append({
+                "time": time.time(),
+                "user_id": user,
+                "amount": payment.total_amount,
+                "currency": payment.currency,
+                "plan": "Premium 30 kun",
+                "charge_id": charge
+            })
+            write_json_safe(data_path("payments.json"), payments[-5000:])
+    except Exception as e:
+        print("TO'LOV TARIXINI SAQLASH XATOSI:", e)
 
     send(m, "🎉 Premium muvaffaqiyatli yoqildi! 30 kun davomida foydalanishingiz mumkin.")
 
